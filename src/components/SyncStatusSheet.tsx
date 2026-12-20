@@ -117,16 +117,13 @@ export function SyncStatusSheet({
               </span>
             </button>
             <p className="text-[11px] text-[#8E867F] leading-snug">
-              Synchronisation automatique des 17 salles 4 fois par jour à 06h, 11h30, 17h30 et 21h (statuts{' '}
-              <span className="text-[#CFC7BE] font-medium">Complets</span>,{' '}
-              <span className="text-[#CFC7BE] font-medium">Dernières places</span>,{' '}
-              <span className="text-[#CFC7BE] font-medium">Annulés</span> & nouvelles dates). Ce bouton recharge immédiatement les données les plus fraîches.
+              Synchronisation automatique des 17 salles 4 fois par jour à 06h, 11h30, 17h30 et 21h. Les statuts sont indiqués seulement quand la source les fournit; ce bouton recharge immédiatement les données.
             </p>
           </div>
 
           {/* Summary KPI grid */}
           {syncMeta && (
-            <div className="grid grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <div className="rounded-xl bg-[#191620] border border-white/[0.07] p-2.5 text-center">
                 <p className="font-display text-lg font-extrabold text-emerald-300">
                   {syncMeta.availableCount}
@@ -150,6 +147,12 @@ export function SyncStatusSheet({
                   {syncMeta.freeCount}
                 </p>
                 <p className="text-[10px] text-[#9E968F] font-medium">Gratuits</p>
+              </div>
+              <div className="rounded-xl bg-[#191620] border border-white/[0.07] p-2.5 text-center">
+                <p className="font-display text-lg font-extrabold text-violet-300">
+                  {syncMeta.unknownStatusCount ?? 0}
+                </p>
+                <p className="text-[10px] text-[#9E968F] font-medium">Inconnus</p>
               </div>
             </div>
           )}

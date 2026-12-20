@@ -57,7 +57,7 @@ export function VenuesView({
           </div>
           <p className="text-[11px] text-[#9E968F] mt-0.5 truncate">
             {syncMeta
-              ? `Vérifié ${formatSyncTime(syncMeta.lastSyncedAt)} · ${syncMeta.soldOutCount} complets · ${syncMeta.availableCount} dispo`
+              ? `Sync ${formatSyncTime(syncMeta.lastSyncedAt)} · ${syncMeta.soldOutCount} complets · ${syncMeta.availableCount} dispo · ${syncMeta.unknownStatusCount ?? 0} inconnus`
               : 'Statuts billetterie vérifiés en direct'}
           </p>
         </div>
@@ -70,7 +70,9 @@ export function VenuesView({
       <div className="space-y-3 md:space-y-0 md:grid md:grid-cols-2 lg:grid-cols-3 md:gap-4">
         {venues.map((venue) => {
           const venueConcerts = concerts.filter((c) => c.venueId === venue.id);
-          const soldOutCount = venueConcerts.filter((c) => c.status === 'sold-out').length;
+          const soldOutCount = venueConcerts.filter(
+            (c) => c.statusSource !== 'fallback' && c.status === 'sold-out'
+          ).length;
           const preview = venueConcerts.slice(0, 4);
 
           return (

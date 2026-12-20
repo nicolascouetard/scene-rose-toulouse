@@ -78,6 +78,7 @@ export interface SyncMeta {
   soldOutCount: number;
   lastTicketsCount: number;
   freeCount: number;
+  unknownStatusCount?: number;
   removedPastCount: number;
   removedCancelledCount: number;
   addedCount?: number;
@@ -111,12 +112,11 @@ export interface Concert {
   genres: string[];
   price?: string;
   status: TicketStatus;
-  statusVerifiedAt?: string; // ISO timestamp from daily sync
+  statusVerifiedAt?: string | null; // ISO timestamp from daily sync; null when unknown
   /**
    * Provenance du statut billetterie.
-   * `'fallback'` = la date a été confirmée par une source externe (la salle est
-   * protégée par un mur anti-robot) : l'existence du concert est fiable, mais le
-   * statut Complet / Dernières places est inconnu.
+   * `'fallback'` = la source utilisée ne fournit pas d'état des billets fiable;
+   * le statut (et le tarif, s'il est hérité) reste à vérifier.
    */
   statusSource?: 'venue' | 'fallback';
   firstSeenAt?: string; // ISO timestamp when first discovered by sync

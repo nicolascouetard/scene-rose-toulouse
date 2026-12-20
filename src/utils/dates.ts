@@ -113,6 +113,8 @@ export function formatSyncTime(iso: string): string {
 
 /** Extrait le tarif minimum numérique d'un concert (ex: "16 € – 23 €" -> 16, "Gratuit" -> 0) */
 export function extractMinPrice(concert: Concert): number | null {
+  // Les sources de repli ne donnent pas de tarif; les valeurs héritées ne sont pas fiables.
+  if (concert.statusSource === 'fallback') return null;
   if (concert.status === 'free') return 0;
   if (!concert.price) return null;
   if (/gratuit|libre/i.test(concert.price)) return 0;
@@ -125,7 +127,12 @@ export function extractMinPrice(concert: Concert): number | null {
 
 export function matchesBudget(concert: Concert, budget: BudgetFilter): boolean {
   if (budget === 'all') return true;
-  if (budget === 'free') return concert.status === 'free' || extractMinPrice(concert) === 0;
+  if (budget === 'free') {
+    return (
+      concert.statusSource !== 'fallback' &&
+      (concert.status === 'free' || extractMinPrice(concert) === 0)
+    );
+  }
   const price = extractMinPrice(concert);
   if (price === null) return false;
   if (budget === 'under15') return price <= 15;

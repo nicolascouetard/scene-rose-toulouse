@@ -739,73 +739,274 @@ async function scrapeLeRex(todayIso) {
   return { ok: true, status: r.status, events, sourceUrl: url };
 }
 
-/** 6. SALLES OPENAGENDA (Halle aux Grains ONCT, Opéra du Capitole, Auditorium Saint-Pierre) */
-async function scrapeOpenAgendaSite(venueId, baseAgendaUrl, maxPages, todayIso, filterFn = () => true) {
-  const events = [];
-  const seen = new Set();
-  let okAny = false;
-  let lastStatus = 200;
-
-  for (let page = 1; page <= maxPages; page++) {
-    const pageUrl = page === 1 ? baseAgendaUrl : `${baseAgendaUrl.replace(/\/$/, '')}/page/${page}/`;
-    const r = await fetchText(pageUrl);
-    lastStatus = r.status;
-    if (!r.ok) break;
-    okAny = true;
-
-    const $ = loadHtmlSpaced(r.text);
-    const imgs = $('img[src*="openagenda"]');
-    if (imgs.length === 0) break;
-
-    imgs.each((_, img) => {
-      const posterUrl = $(img).attr('src') || '';
-      const $card = $(img).closest('article, .card, .item, .post, div[class*="card"], div[class*="col"], div[class*="event"]');
-      const $box = $card.length ? $card : $(img).parent().parent();
-
-      const title = $box.find('h2, h3, h4, .title').first().text().replace(/\s+/g, ' ').trim();
-      const link = $box.find('a[href*="toulouse.fr"]').first().attr('href') || '';
-      const cardText = $box.text().replace(/\s+/g, ' ').trim();
-
-      if (!title || !link || seen.has(link)) return;
-      seen.add(link);
-
-      if (!filterFn(title, cardText)) return;
-
-      const date = parseFrenchDate(cardText);
-      if (!date || date < todayIso) return;
-
-      const time = parseFrenchTime(cardText, '20h00');
-      const status = detectStatusFromCardText(
-        cardText,
-        $box.html() || '',
-        venueId === 'auditorium-saint-pierre' ? 'free' : 'available'
+/** 6. AGENDAS OPENAGENDA — export RSS public (sans clé API) */
+const OPENAGENDA_RSS_CONFIG = {
+  'halle-aux-grains': {
+    agendaUid: '91990573',
+    locationName: 'Halle aux Grains',
+    genres: ['Symphonique', 'Classique'],
+    filter: () => true,
+  },
+  'opera-capitole': {
+    agendaUid: '92305987',
+    locationName: 'Théâtre du Capitole',
+    genres: ['Opéra', 'Lyrique', 'Classique'],
+    filter: (title, text) => {
+      // Le flux RSS n'expose pas le type de spectacle; le résumé du Petit Chaperon rouge omet « ballet ».
+      const knownBalletTitle = /\b(?:les trois mousquetaires|le petit chaperon rouge)\b/i.test(title);
+      return !knownBalletTitle && !/\bballet\b/i.test(text);
+    },
+  },
+  'auditorium-saint-pierre': {
+    agendaUid: '78623851',
+    locationName: 'Auditorium Saint-Pierre des Cuisines',
+    genres: ['Classique', 'Conservatoire'],
+    filter: (title, text) => {
+      const combined = `${title} ${text}`;
+      return (
+        !/\b(master-?class|danse|th[ée][âa]tre|marionnettes|audition)\b/i.test(combined) &&
+        /\b(concert|r[ée]cital|orchestre|symphonique|harpissima|piano|zygel|musique|cin[ée]-concert)\b/i.test(
+          combined
+        )
       );
+    },
+  },
+};
 
-      const safeLink = link.replace(/^http:\/\//i, 'https://');
+const OPENAGENDA_RSS_MAX_ITEMS = 300;
 
-      events.push({
-        id: `${venueId.split('-')[0]}-${date}-${slugify(title)}`,
-        title,
-        date,
-        time,
-        venueId,
-        category: inferCategory([], title, venueId),
-        genres:
-          venueId === 'opera-capitole'
-            ? ['Opéra', 'Lyrique', 'Classique']
-            : venueId === 'halle-aux-grains'
-              ? ['Symphonique', 'Classique']
-              : ['Classique', 'Conservatoire'],
-        price: status === 'free' ? 'Gratuit' : undefined,
-        status,
-        poster: posterUrl,
-        sourcePosterUrl: posterUrl,
-        venueEventUrl: safeLink,
-      });
-    });
+function rssChild($parent, localName) {
+  const expected = localName.toLowerCase();
+  return $parent
+    .children()
+    .filter((_, element) => {
+      const tagName = String(element.tagName || element.name || '').toLowerCase();
+      return tagName.split(':').at(-1) === expected;
+    })
+    .first();
+}
+
+function rssText($parent, localName) {
+  return rssChild($parent, localName).text().trim();
+}
+
+function rssDescriptionText(html = '') {
+  const spacedHtml = String(html).replace(/<\/?(?:p|div|li|br|h[1-6])\b[^>]*>/gi, ' ');
+  return cheerio.load(spacedHtml).text().replace(/\s+/g, ' ').trim();
+}
+
+function rssDescriptionSubtitle(html = '') {
+  const $description = cheerio.load(String(html));
+  const paragraphs = $description('p')
+    .map((_, paragraph) => $description(paragraph).text().replace(/\s+/g, ' ').trim())
+    .get()
+    .filter((text) => text.length > 3 && !/^https?:\/\//i.test(text));
+  return paragraphs[0]?.slice(0, 140) || undefined;
+}
+
+function parseOpenAgendaStartDateTime(value = '') {
+  const match = String(value)
+    .trim()
+    .match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?/);
+  if (!match) return null;
+
+  const [, date, hourText, minuteText] = match;
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const validDate = new Date(`${date}T00:00:00Z`);
+  if (
+    Number.isNaN(validDate.getTime()) ||
+    validDate.toISOString().slice(0, 10) !== date ||
+    hour > 23 ||
+    minute > 59
+  ) {
+    return null;
   }
 
-  return { ok: okAny, status: lastStatus, events, sourceUrl: baseAgendaUrl };
+  return { date, time: `${hourText}h${minuteText}` };
+}
+
+function openAgendaLocationMatches(location, expectedName) {
+  const normalizedLocation = normalizeText(location);
+  const normalizedName = normalizeText(expectedName);
+  return (
+    normalizedLocation === normalizedName ||
+    normalizedLocation.startsWith(`${normalizedName} `)
+  );
+}
+
+function titleFromOpenAgendaUrl(url = '') {
+  const match = url.match(/\/events\/\d+_([^/?#]+)/i);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1])
+      .replace(/-\d+$/, '')
+      .replace(/[-_]+/g, ' ')
+      .trim();
+  } catch {
+    return '';
+  }
+}
+
+async function scrapeOpenAgendaRss(venueId, todayIso) {
+  const config = OPENAGENDA_RSS_CONFIG[venueId];
+  if (!config) {
+    return {
+      ok: false,
+      status: 0,
+      events: [],
+      sourceUrl: '',
+      error: `Agenda OpenAgenda non configuré pour ${venueId}`,
+    };
+  }
+
+  const feedUrl = new URL(`https://openagenda.com/agendas/${config.agendaUid}/events.v2.rss`);
+  feedUrl.searchParams.set('detailed', '1');
+  feedUrl.searchParams.set('lang', 'fr');
+  feedUrl.searchParams.set('size', String(OPENAGENDA_RSS_MAX_ITEMS));
+  feedUrl.searchParams.append('relative[]', 'current');
+  feedUrl.searchParams.append('relative[]', 'upcoming');
+  const sourceUrl = feedUrl.toString();
+
+  let response;
+  try {
+    response = await fetchText(
+      sourceUrl,
+      { headers: { Accept: 'application/rss+xml,application/xml;q=0.9,*/*;q=0.8' } },
+      20000
+    );
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      events: [],
+      sourceUrl,
+      error: error.message,
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      events: [],
+      sourceUrl,
+      error: `HTTP ${response.status}`,
+    };
+  }
+
+  const $ = cheerio.load(response.text, { xmlMode: true });
+  const $channel = $('rss > channel').first();
+  const $items = $channel.children().filter((_, element) => {
+    const tagName = String(element.tagName || element.name || '').toLowerCase();
+    return tagName.split(':').at(-1) === 'item';
+  });
+
+  if (!$channel.length || !$items.length) {
+    return {
+      ok: false,
+      status: response.status,
+      events: [],
+      sourceUrl,
+      error: 'Le serveur n’a pas renvoyé un flux RSS OpenAgenda exploitable.',
+    };
+  }
+
+  if ($items.length >= OPENAGENDA_RSS_MAX_ITEMS) {
+    return {
+      ok: false,
+      status: response.status,
+      events: [],
+      sourceUrl,
+      error: `Le flux atteint la limite de ${OPENAGENDA_RSS_MAX_ITEMS} éléments; lecture possiblement tronquée.`,
+    };
+  }
+
+  const targetItems = $items.filter((_, element) =>
+    openAgendaLocationMatches(rssText($(element), 'location'), config.locationName)
+  );
+  if (!targetItems.length) {
+    return {
+      ok: false,
+      status: response.status,
+      events: [],
+      sourceUrl,
+      error: `Flux reçu (${ $items.length } éléments), mais aucun lieu ne correspond à « ${config.locationName} ».`,
+    };
+  }
+
+  const events = [];
+  let validStartDateCount = 0;
+  const seen = new Set();
+  const seenEventDetails = new Set();
+
+  targetItems.each((_, element) => {
+    const $item = $(element);
+    const link = rssText($item, 'link');
+    const sourceEventId = rssText($item, 'guid') || link.match(/\/events\/(\d+)_/i)?.[1] || '';
+    const feedTitle = decodeHtmlEntities(rssText($item, 'title'));
+    const title = feedTitle.length > 1 ? feedTitle : titleFromOpenAgendaUrl(link);
+    const dateTime = parseOpenAgendaStartDateTime(rssText($item, 'startdate'));
+    if (!dateTime) return;
+    validStartDateCount++;
+    if (dateTime.date < todayIso) return;
+
+    if (
+      !title ||
+      !sourceEventId ||
+      seen.has(sourceEventId) ||
+      !/^https:\/\/openagenda\.com\//i.test(link)
+    ) {
+      return;
+    }
+    seen.add(sourceEventId);
+
+    const descriptionHtml = rssText($item, 'description');
+    const description = rssDescriptionText(descriptionHtml);
+    if (!config.filter(title, `${title} ${description}`)) return;
+
+    // OpenAgenda peut publier le même créneau sous deux fiches/IDs avec des titres différents.
+    // Une description substantielle identique au même horaire est un doublon de source, pas un second concert.
+    if (description.length >= 80) {
+      const detailKey = `${dateTime.date}|${dateTime.time}|${normalizeText(description)}`;
+      if (seenEventDetails.has(detailKey)) return;
+      seenEventDetails.add(detailKey);
+    }
+
+    const enclosureUrl = rssChild($item, 'enclosure').attr('url') || '';
+    const posterUrl = /^https:\/\//i.test(enclosureUrl) ? enclosureUrl : '';
+    const genericTitle = /^(concert|concert t[oô]t|spectacle)$/i.test(title);
+    const subtitle = genericTitle ? rssDescriptionSubtitle(descriptionHtml) : undefined;
+
+    events.push({
+      id: `${venueId}-oa-${sourceEventId}`,
+      title,
+      subtitle,
+      date: dateTime.date,
+      time: dateTime.time,
+      venueId,
+      category: inferCategory(config.genres, title, venueId),
+      genres: config.genres,
+      status: 'available',
+      statusSource: 'fallback',
+      statusVerifiedAt: null,
+      poster: posterUrl,
+      sourcePosterUrl: posterUrl,
+      venueEventUrl: link,
+    });
+  });
+
+  if (validStartDateCount === 0) {
+    return {
+      ok: false,
+      status: response.status,
+      events: [],
+      sourceUrl,
+      error: `Le flux OpenAgenda ne contient aucune date lisible pour « ${config.locationName} ».`,
+    };
+  }
+
+  return { ok: true, status: response.status, events, sourceUrl };
 }
 
 /** 7. ODYSSUD BLAGNAC — Page Musiques complète (articles Drupal) */
@@ -1709,8 +1910,37 @@ async function checkStatusOnlyVenue(venueId, venueConcerts, nowIso) {
 
 /** Trouve un concert existant équivalent (par URL exacte ou même salle + même date + mots clés) */
 function findExistingMatch(scraped, existingList) {
+  // 1. Identifiant OpenAgenda stable (utile aussi pour les titres génériques comme « Concert »).
+  const byId = existingList.find((e) => e.venueId === scraped.venueId && e.id === scraped.id);
+  if (byId) return byId;
+
+  // 2. L'ancien lecteur stockait parfois l'UID ou le numéro de page OpenAgenda
+  //    dans l'URL de la salle; le flux peut en exposer deux formes différentes.
+  const sourceEventIds = new Set([
+    String(scraped.id || '').match(/-oa-(\d+)$/)?.[1],
+    ...[...normalizeUrlPath(scraped.venueEventUrl).matchAll(/(?:^|[-_/])(\d{5,})(?=$|[-_/])/g)].map(
+      (match) => match[1]
+    ),
+  ].filter(Boolean));
+  if (sourceEventIds.size) {
+    const bySourceId = existingList.filter((e) => {
+      if (e.venueId !== scraped.venueId) return false;
+      const existingPath = normalizeUrlPath(e.venueEventUrl);
+      return [...sourceEventIds].some((sourceEventId) =>
+        new RegExp(`(?:^|[-_/])${sourceEventId}(?=$|[-_/])`).test(existingPath)
+      );
+    });
+    const exactDateTime = bySourceId.find(
+      (e) => e.date === scraped.date && e.time === scraped.time
+    );
+    if (exactDateTime) return exactDateTime;
+    const sameDate = bySourceId.find((e) => e.date === scraped.date);
+    if (sameDate) return sameDate;
+    if (bySourceId.length === 1) return bySourceId[0];
+  }
+
   const scrapedPath = normalizeUrlPath(scraped.venueEventUrl);
-  // 1. Par URL exacte
+  // 3. Par URL exacte
   if (scrapedPath.length > 8) {
     const byUrl = existingList.find(
       (e) => e.venueId === scraped.venueId && normalizeUrlPath(e.venueEventUrl) === scrapedPath
@@ -1718,7 +1948,20 @@ function findExistingMatch(scraped, existingList) {
     if (byUrl) return byUrl;
   }
 
-  // 2. Par même salle + même date + premier mot significatif du titre
+  // 4. Par même salle + date + heure lorsqu'un titre de l'agenda est générique.
+  const genericConcertTitle = /^(concert|concert t[oô]t|spectacle)$/i.test(scraped.title);
+  const sameDateTime = existingList.filter(
+    (e) => e.venueId === scraped.venueId && e.date === scraped.date && e.time === scraped.time
+  );
+  if (
+    genericConcertTitle &&
+    sameDateTime.length === 1 &&
+    /^(concert|concert t[oô]t|spectacle)$/i.test(sameDateTime[0].title)
+  ) {
+    return sameDateTime[0];
+  }
+
+  // 5. Par même salle + même date + premier mot significatif du titre
   const sTokens = normalizeText(scraped.title)
     .split(' ')
     .filter((t) => t.length >= 3 && !['les', 'des', 'aux', 'pour', 'avec', 'concert', 'live', 'toulouse'].includes(t));
@@ -1892,28 +2135,9 @@ export async function syncConcerts({ quiet = false } = {}) {
     'le-metronum': () => scrapeLeMetronum(todayIso),
     interference: () => scrapeInterference(todayIso),
     'le-rex': () => scrapeLeRex(todayIso),
-    'halle-aux-grains': () =>
-      scrapeOpenAgendaSite('halle-aux-grains', 'https://onct.toulouse.fr/agenda/', 5, todayIso),
-    'opera-capitole': () =>
-      scrapeOpenAgendaSite(
-        'opera-capitole',
-        'https://opera.toulouse.fr/agenda/',
-        4,
-        todayIso,
-        (_title, txt) => !/\bballet\b/i.test(txt) || /\bop[ée]ra|concert|r[ée]cital\b/i.test(txt)
-      ),
-    'auditorium-saint-pierre': () =>
-      scrapeOpenAgendaSite(
-        'auditorium-saint-pierre',
-        'https://conservatoire.toulouse.fr/agenda/',
-        4,
-        todayIso,
-        (title, txt) =>
-          !/\b(master-?class|danse|th[ée][âa]tre|marionnettes|audition)\b/i.test(`${title} ${txt}`) &&
-          /\b(concert|r[ée]cital|orchestre|symphonique|harpissima|piano|zygel|musique|cin[ée]-concert)\b/i.test(
-            `${title} ${txt}`
-          )
-      ),
+    'halle-aux-grains': () => scrapeOpenAgendaRss('halle-aux-grains', todayIso),
+    'opera-capitole': () => scrapeOpenAgendaRss('opera-capitole', todayIso),
+    'auditorium-saint-pierre': () => scrapeOpenAgendaRss('auditorium-saint-pierre', todayIso),
     odyssud: () => scrapeOdyssud(todayIso),
     'salle-nougaro': () => scrapeSalleNougaro(todayIso),
     'le-labo-des-arts': () => scrapeLaboDesArts(todayIso),
@@ -1944,10 +2168,24 @@ export async function syncConcerts({ quiet = false } = {}) {
         let venueAdded = 0;
         let venueStatusChanges = 0;
         let venueVerified = 0;
+        const matchedConcertIds = new Set();
 
         if (res.ok) {
+          if (OPENAGENDA_RSS_CONFIG[venue.id]) {
+            // Ces flux confirment un événement, jamais son tarif ni l'état des billets.
+            // On invalide donc aussi les anciens statuts/prix hérités pour les dates non appariées.
+            for (const concert of existingVenueConcerts) {
+              concert.statusSource = 'fallback';
+              concert.statusVerifiedAt = null;
+            }
+          }
+
           for (const scraped of res.events) {
-            const match = findExistingMatch(scraped, existingVenueConcerts);
+            const match = findExistingMatch(
+              scraped,
+              existingVenueConcerts.filter((concert) => !matchedConcertIds.has(concert.id))
+            );
+            if (match) matchedConcertIds.add(match.id);
 
             if (scraped.status === 'cancelled') {
               if (match) {
@@ -1959,21 +2197,28 @@ export async function syncConcerts({ quiet = false } = {}) {
 
             if (match) {
               venueVerified++;
-              match.statusVerifiedAt = nowIso;
-              if (scraped.status !== match.status) {
-                changes.push({
-                  concertId: match.id,
-                  title: match.title,
-                  venueId: venue.id,
-                  previousStatus: match.status,
-                  newStatus: scraped.status,
-                  detectedAt: nowIso,
-                });
-                match.status = scraped.status;
-                venueStatusChanges++;
+              if (scraped.statusSource === 'fallback') {
+                // Le flux OpenAgenda confirme l'existence de la date, pas la disponibilité des billets.
+                match.statusSource = 'fallback';
+                match.statusVerifiedAt = null;
+              } else {
+                match.statusSource = 'venue';
+                match.statusVerifiedAt = nowIso;
+                if (scraped.status !== match.status) {
+                  changes.push({
+                    concertId: match.id,
+                    title: match.title,
+                    venueId: venue.id,
+                    previousStatus: match.status,
+                    newStatus: scraped.status,
+                    detectedAt: nowIso,
+                  });
+                  match.status = scraped.status;
+                  venueStatusChanges++;
+                }
               }
               if (!match.price && scraped.price) match.price = scraped.price;
-            } else if (scraped.poster && scraped.date >= todayIso) {
+            } else if (scraped.date >= todayIso && (scraped.poster || scraped.venueEventUrl)) {
               // Nouvelle date découverte sur l'agenda officiel !
               const uniqueId = concerts.some((c) => c.id === scraped.id)
                 ? `${scraped.id}-${Math.floor(Math.random() * 999)}`
@@ -1982,12 +2227,14 @@ export async function syncConcerts({ quiet = false } = {}) {
                 ...scraped,
                 id: uniqueId,
                 firstSeenAt: nowIso,
-                statusVerifiedAt: nowIso,
+                statusSource: scraped.statusSource || 'venue',
+                statusVerifiedAt: scraped.statusSource === 'fallback' ? null : nowIso,
               };
-              // Rapatrie immédiatement l'affiche (WebP local ~50 Ko au lieu de ~785 Ko distant)
-              await localizePoster(newConcert);
+              // Rapatrie immédiatement l'affiche; une affiche absente sera remplacée par un visuel de secours.
+              if (newConcert.poster) await localizePoster(newConcert);
               concerts.push(newConcert);
               existingVenueConcerts.push(newConcert);
+              matchedConcertIds.add(newConcert.id);
               venueAdded++;
               addedCount++;
             }
@@ -2002,9 +2249,9 @@ export async function syncConcerts({ quiet = false } = {}) {
           ok: res.ok,
           checkedCount: activeForVenue.length,
           readCount: res.ok ? (res.events?.length ?? 0) : 0,
-          soldOutCount: activeForVenue.filter((c) => c.status === 'sold-out').length,
-          lastTicketsCount: activeForVenue.filter((c) => c.status === 'last-tickets').length,
-          freeCount: activeForVenue.filter((c) => c.status === 'free').length,
+          soldOutCount: activeForVenue.filter((c) => c.statusSource !== 'fallback' && c.status === 'sold-out').length,
+          lastTicketsCount: activeForVenue.filter((c) => c.statusSource !== 'fallback' && c.status === 'last-tickets').length,
+          freeCount: activeForVenue.filter((c) => c.statusSource !== 'fallback' && c.status === 'free').length,
           statusChanges: venueStatusChanges,
           addedCount: venueAdded,
           latencyMs: Date.now() - t0,
@@ -2184,9 +2431,9 @@ export async function syncConcerts({ quiet = false } = {}) {
           ok: res.ok || Boolean(fallbackNote && !fallbackNote.includes('KO')),
           checkedCount: activeForVenue.length,
           readCount: Math.max(res.ok ? res.events?.length ?? 0 : 0, fallbackReadCount),
-          soldOutCount: activeForVenue.filter((c) => c.status === 'sold-out').length,
-          lastTicketsCount: activeForVenue.filter((c) => c.status === 'last-tickets').length,
-          freeCount: activeForVenue.filter((c) => c.status === 'free').length,
+          soldOutCount: activeForVenue.filter((c) => c.statusSource !== 'fallback' && c.status === 'sold-out').length,
+          lastTicketsCount: activeForVenue.filter((c) => c.statusSource !== 'fallback' && c.status === 'last-tickets').length,
+          freeCount: activeForVenue.filter((c) => c.statusSource !== 'fallback' && c.status === 'free').length,
           statusChanges: res.changes.length + res.cancelledIds.length,
           addedCount: 0,
           latencyMs: Date.now() - t0,
@@ -2385,10 +2632,11 @@ export async function syncConcerts({ quiet = false } = {}) {
     totalVenues: venues.length,
     syncedVenuesOk: venuesReport.filter((v) => v.ok).length,
     totalConcerts: concerts.length,
-    availableCount: concerts.filter((c) => c.status === 'available').length,
-    soldOutCount: concerts.filter((c) => c.status === 'sold-out').length,
-    lastTicketsCount: concerts.filter((c) => c.status === 'last-tickets').length,
-    freeCount: concerts.filter((c) => c.status === 'free').length,
+    availableCount: concerts.filter((c) => c.statusSource !== 'fallback' && c.status === 'available').length,
+    soldOutCount: concerts.filter((c) => c.statusSource !== 'fallback' && c.status === 'sold-out').length,
+    lastTicketsCount: concerts.filter((c) => c.statusSource !== 'fallback' && c.status === 'last-tickets').length,
+    freeCount: concerts.filter((c) => c.statusSource !== 'fallback' && c.status === 'free').length,
+    unknownStatusCount: concerts.filter((c) => c.statusSource === 'fallback').length,
     addedCount,
     removedPastCount,
     removedCancelledCount,
