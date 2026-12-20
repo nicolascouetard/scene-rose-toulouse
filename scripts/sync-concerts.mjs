@@ -1267,55 +1267,125 @@ async function scrapeLeTaquin(todayIso) {
 /** 8. SALLE NOUGARO — Tous les concerts musique de la saison */
 async function scrapeSalleNougaro(todayIso) {
   const url = 'https://sallenougaro.com/programmation/';
-  const r = await fetchText(url);
-  if (!r.ok) return { ok: false, status: r.status, events: [], sourceUrl: url };
 
-  const $ = loadHtmlSpaced(r.text);
-  $('script, style, noscript').remove();
-  const events = [];
-  const seen = new Set();
+  const parsePage = (html) => {
+    const $ = loadHtmlSpaced(html);
+    $('script, style, noscript').remove();
+    const events = [];
+    const seen = new Set();
+    const eventCards = $('.next_events_item');
+    const candidates = eventCards.length ? eventCards : $('a[href*="/spectacle/"]');
 
-  $('a[href*="/spectacle/"]').each((_, a) => {
-    const href = $(a).attr('href') || '';
-    if (!href || seen.has(href)) return;
+    candidates.each((_, element) => {
+      let $card;
+      let href = '';
+      if (eventCards.length) {
+        $card = $(element);
+        href = $card.find('a[href*="/spectacle/"]').first().attr('href') || '';
+      } else {
+        const $anchor = $(element);
+        href = $anchor.attr('href') || '';
+        $card = $anchor.parent();
+        for (let i = 0; i < 4; i++) {
+          if ($card.text().replace(/\s+/g, ' ').trim().length > 35 && $card.find('img').length > 0) break;
+          $card = $card.parent();
+        }
+      }
+      if (!href) return;
 
-    let $card = $(a).parent();
-    for (let i = 0; i < 4; i++) {
-      if ($card.text().replace(/\s+/g, ' ').trim().length > 35 && $card.find('img').length > 0) break;
-      $card = $card.parent();
-    }
-    const cardText = $card.text().replace(/\s+/g, ' ').trim();
-    const isMusic =
-      /\b(chanson|jazz|blues|world|musique|rock|soul|folk|rap|electro|concert|voix)\b/i.test(cardText) &&
-      !/\b(th[ée][âa]tre|humour|conf[ée]rence|stand-up)\b/i.test(cardText);
-    if (!isMusic) return;
+      const cardText = $card.text().replace(/\s+/g, ' ').trim();
+      const isMusic =
+        /\b(chanson|jazz|blues|world|musique|rock|soul|folk|rap|electro|concert|voix|flamenco|funk)\b/i.test(cardText) &&
+        !/\b(th[ée][âa]tre|humour|conf[ée]rence|stand-up)\b/i.test(cardText);
+      if (!isMusic) return;
 
-    const date = parseFrenchDate(cardText, '2027');
-    if (!date || date < todayIso) return;
+      const date = parseFrenchDate(cardText, '2027');
+      if (!date || date < todayIso) return;
 
-    const title = $card.find('h2, h3, h4, .elementor-post__title, .elementor-heading-title').first().text().replace(/\s+/g, ' ').trim();
-    if (!title) return;
-    seen.add(href);
+      const title = $card.find('h2, h3, h4, .elementor-post__title, .elementor-heading-title').first().text().replace(/\s+/g, ' ').trim();
+      if (!title) return;
 
-    const img = ($card.find('img').first().attr('src') || '').replace(/-\d+x\d+(?=\.\w+$)/, '');
-    const status = detectStatusFromCardText(cardText, $card.html() || '');
+      // Une même fiche peut annoncer plusieurs représentations à des dates différentes.
+      const eventKey = `${date}|${normalizeUrlPath(href)}`;
+      if (seen.has(eventKey)) return;
+      seen.add(eventKey);
 
-    events.push({
-      id: `nougaro-${date}-${slugify(title)}`,
-      title,
-      date,
-      time: parseFrenchTime(cardText, '20h30'),
-      venueId: 'salle-nougaro',
-      category: inferCategory([cardText], title, 'salle-nougaro'),
-      genres: ['Chanson', 'Live'],
-      status,
-      poster: img,
-      sourcePosterUrl: img,
-      venueEventUrl: href,
+      const time = parseFrenchTime(cardText, '20h30');
+      const img = ($card.find('img').first().attr('src') || '').replace(/-\d+x\d+(?=\.\w+$)/, '');
+      const status = detectStatusFromCardText(cardText, $card.html() || '');
+
+      events.push({
+        id: `nougaro-${date}-${slugify(title)}`,
+        title,
+        date,
+        time,
+        venueId: 'salle-nougaro',
+        category: inferCategory([cardText], title, 'salle-nougaro'),
+        genres: ['Chanson', 'Live'],
+        status,
+        poster: img,
+        sourcePosterUrl: img,
+        venueEventUrl: href,
+      });
     });
-  });
 
-  return { ok: true, status: r.status, events, sourceUrl: url };
+    return {
+      events,
+      spectacleLinkCount: $('a[href*="/spectacle/"]').length,
+      eventCardCount: eventCards.length,
+    };
+  };
+
+  // Préfère curl, dont l’empreinte TLS est mieux acceptée par certains sites, puis
+  // réessaie avec fetch si la page HTTP 200 ne contient aucun concert exploitable.
+  const attempts = [];
+  const diagnostics = [];
+  const curlPage = await fetchPageViaCurlOrNode(url);
+  if (curlPage.ok) {
+    const parsed = parsePage(curlPage.body);
+    attempts.push({ status: curlPage.status || 200, ...parsed });
+    if (!parsed.events.length) {
+      diagnostics.push(`curl: 0 concert (${parsed.spectacleLinkCount} liens, ${parsed.eventCardCount} fiches)`);
+    }
+  } else {
+    diagnostics.push(`curl: ${curlPage.note || 'échec de lecture'}`);
+  }
+
+  if (!attempts.length || attempts.every((attempt) => attempt.events.length === 0)) {
+    try {
+      const nodePage = await fetchText(url, {}, 15000);
+      if (nodePage.ok) {
+        const parsed = parsePage(nodePage.text);
+        attempts.push({ status: nodePage.status, ...parsed });
+        if (!parsed.events.length) {
+          diagnostics.push(`fetch: 0 concert (${parsed.spectacleLinkCount} liens, ${parsed.eventCardCount} fiches)`);
+        }
+      } else {
+        diagnostics.push(`fetch: HTTP ${nodePage.status}`);
+      }
+    } catch (error) {
+      diagnostics.push(`fetch: ${error.message}`);
+    }
+  }
+
+  const bestAttempt = attempts.sort((a, b) => b.events.length - a.events.length)[0];
+  if (!bestAttempt) {
+    return {
+      ok: false,
+      status: 0,
+      events: [],
+      sourceUrl: url,
+      error: `Page inaccessible (${diagnostics.join('; ')})`,
+    };
+  }
+
+  return {
+    ok: true,
+    status: bestAttempt.status,
+    events: bestAttempt.events,
+    sourceUrl: url,
+    diagnostic: bestAttempt.events.length ? undefined : diagnostics.join('; '),
+  };
 }
 
 /** 11. LE LABO DES ARTS — API JSON Festik officielle (découverte automatique complète) */
@@ -2256,10 +2326,11 @@ export async function syncConcerts({ quiet = false } = {}) {
           addedCount: venueAdded,
           latencyMs: Date.now() - t0,
           checkedAt: nowIso,
+          diagnostic: res.diagnostic || (!res.ok ? res.error : undefined),
           note: res.ok
-            ? venueAdded > 0
+            ? res.diagnostic || (venueAdded > 0
               ? `Agenda complet scanné (+${venueAdded} nouvelle${venueAdded > 1 ? 's' : ''} date${venueAdded > 1 ? 's' : ''})`
-              : `${Math.max(venueVerified, res.events.length)} dates vérifiées en direct (agenda complet)`
+              : `${Math.max(venueVerified, res.events.length)} dates vérifiées en direct (agenda complet)`)
             : `Indisponible (${res.error || `HTTP ${res.status}`}) — cache conservé`,
         });
       } else {
@@ -2519,9 +2590,10 @@ export async function syncConcerts({ quiet = false } = {}) {
     });
     r.ok = false;
     r.needsAttention = true;
+    const diagnosticSuffix = r.diagnostic ? ` · ${r.diagnostic}` : '';
     r.note = readDrop
-      ? `⚠️ Chute anormale : ${prevRead} → ${nowRead} dates lues (structure du site probablement modifiée)`
-      : `⚠️ Chute anormale : ${prev} → ${nowCount} dates (structure du site probablement modifiée)`;
+      ? `⚠️ Chute anormale : ${prevRead} → ${nowRead} dates lues (structure du site probablement modifiée)${diagnosticSuffix}`
+      : `⚠️ Chute anormale : ${prev} → ${nowCount} dates (structure du site probablement modifiée)${diagnosticSuffix}`;
   }
 
   // Mémorise les comptes stabilisés. Un compte effondré n'est JAMAIS enregistré,
