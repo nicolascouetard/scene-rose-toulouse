@@ -109,11 +109,20 @@ export function FavoritesView({
     return list.slice(0, 6);
   }, [artistMatches]);
 
-  const lastTicketsAlerts = saved.filter((c) => c.status === 'last-tickets');
-  const soldOutAlerts = saved.filter((c) => c.status === 'sold-out');
+  const lastTicketsAlerts = saved.filter(
+    (c) => c.statusSource !== 'fallback' && c.status === 'last-tickets'
+  );
+  const soldOutAlerts = saved.filter(
+    (c) => c.statusSource !== 'fallback' && c.status === 'sold-out'
+  );
   const soonAlerts = saved
     .map((c) => ({ concert: c, days: daysUntilConcert(c.date, TODAY_ISO) }))
-    .filter(({ concert, days }) => days >= 0 && days <= 7 && concert.status !== 'sold-out')
+    .filter(
+      ({ concert, days }) =>
+        days >= 0 &&
+        days <= 7 &&
+        (concert.statusSource === 'fallback' || concert.status !== 'sold-out')
+    )
     .sort((a, b) => a.days - b.days);
 
   const hasAlerts =

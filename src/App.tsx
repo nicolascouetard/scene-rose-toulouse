@@ -686,7 +686,7 @@ export function App() {
       if (eventFormat === 'concerts' && concert.isClubNight) return false;
       if (eventFormat === 'club' && !concert.isClubNight) return false;
       if (!matchesBudget(concert, budget)) return false;
-      if (hideSoldOut && concert.status === 'sold-out') return false;
+      if (hideSoldOut && concert.statusSource !== 'fallback' && concert.status === 'sold-out') return false;
       if (onlyNew && !isRecentlyAdded(concert)) return false;
 
       if (q) {
@@ -803,7 +803,7 @@ export function App() {
     const concertAlerts = concerts.filter((c) => {
       if ((c.endDate || c.date) < TODAY_ISO) return false;
       if (favorites.includes(c.id)) {
-        if (c.status === 'last-tickets' || c.status === 'sold-out') return true;
+        if (c.statusSource !== 'fallback' && (c.status === 'last-tickets' || c.status === 'sold-out')) return true;
         const d = daysUntilConcert(c.date, TODAY_ISO);
         if (d >= 0 && d <= 7) return true;
       }

@@ -88,6 +88,8 @@ export function ConcertDetailSheet({
 
   if (!concert || !venue) return null;
 
+  const isOpenAgendaEvent = /^https?:\/\/(?:www\.)?openagenda\.com\//i.test(concert.venueEventUrl);
+  const isStatusUnknown = concert.statusSource === 'fallback';
   const listenArtists = extractListenArtists(concert.title);
   const activeArtist = listenArtists[selectedArtistIdx] || listenArtists[0] || null;
   const isFollowingActiveArtist = Boolean(
@@ -128,24 +130,30 @@ export function ConcertDetailSheet({
     onNotify('Fichier calendrier (.ics) téléchargé');
   };
 
-  const statusMeta = {
-    available: {
-      label: 'Places disponibles',
-      cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-    },
-    'last-tickets': {
-      label: 'Dernières places',
-      cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-    },
-    'sold-out': {
-      label: 'Complet',
-      cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
-    },
-    free: {
-      label: 'Entrée gratuite',
-      cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-    },
-  }[concert.status];
+  const statusMeta =
+    concert.statusSource === 'fallback'
+      ? {
+          label: 'Statut billetterie inconnu',
+          cls: 'bg-amber-500/15 text-amber-200 border-amber-500/30',
+        }
+      : {
+          available: {
+            label: 'Places disponibles',
+            cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+          },
+          'last-tickets': {
+            label: 'Dernières places',
+            cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+          },
+          'sold-out': {
+            label: 'Complet',
+            cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+          },
+          free: {
+            label: 'Entrée gratuite',
+            cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+          },
+        }[concert.status];
 
   return (
     <>
@@ -361,17 +369,17 @@ export function ConcertDetailSheet({
                   </div>
                 </div>
 
-                {concert.price && (
+                {(concert.price || isStatusUnknown) && (
                   <div className="p-3.5 flex items-start gap-3">
                     <div className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center shrink-0">
                       <Ticket className="w-4 h-4 text-[#C85A6E]" />
                     </div>
                     <div>
                       <div className="text-[11px] uppercase tracking-wider text-[#8E8680] font-semibold">
-                        Tarif indicatif
+                        {isStatusUnknown ? 'Tarif & billetterie' : 'Tarif indicatif'}
                       </div>
                       <div className="text-sm font-semibold text-white mt-0.5">
-                        {concert.price}
+                        {isStatusUnknown ? 'À vérifier sur la fiche de l’événement' : concert.price}
                       </div>
                     </div>
                   </div>
@@ -431,7 +439,7 @@ export function ConcertDetailSheet({
               rel="noopener noreferrer"
               className="w-full py-3.5 px-5 rounded-2xl bg-[#C85A6E] hover:bg-[#DA7083] active:scale-[0.98] transition-all text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#C85A6E]/25"
             >
-              <span>Aller sur le site · {venue.shortName}</span>
+              <span>{isOpenAgendaEvent ? 'Voir la fiche de l’événement' : `Aller sur le site · ${venue.shortName}`}</span>
               <ExternalLink className="w-4 h-4" />
             </a>
           </div>

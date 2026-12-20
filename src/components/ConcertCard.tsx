@@ -23,15 +23,14 @@ const STALE_STATUS_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Origine du statut billetterie :
- *  - 'fallback' : la date a été confirmée par une source externe, mais la salle
- *    n'a jamais communiqué de statut (Complet / Dernières places) → inconnu.
+ *  - 'fallback' : aucun statut ni tarif fiable n'est fourni par la source utilisée.
  *  - undefined  : statut collecté normalement auprès de la salle.
  */
 function isStatusUnknown(concert: Pick<Concert, 'statusSource'>) {
   return concert.statusSource === 'fallback';
 }
 
-function isStatusStale(statusVerifiedAt?: string) {
+function isStatusStale(statusVerifiedAt?: string | null) {
   if (!statusVerifiedAt) return true;
   const verified = new Date(statusVerifiedAt).getTime();
   if (Number.isNaN(verified)) return true;
@@ -43,12 +42,12 @@ function StaleStatusBadge({ unknown = false }: { unknown?: boolean }) {
     <span
       title={
         unknown
-          ? "Date confirmée, mais cette salle ne communique pas son statut billetterie : vérifie sur le site de la salle."
+          ? "La source consultée ne fournit ni statut de billetterie fiable ni tarif : vérifie la fiche de l’événement."
           : "La salle ne répond plus aux synchronisations : le statut billetterie date de plus d'une semaine."
       }
       aria-label={
         unknown
-          ? 'Statut billetterie inconnu pour cette salle'
+          ? 'Statut billetterie inconnu pour cette source'
           : 'Statut billetterie non vérifié depuis plus d’une semaine'
       }
       className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-black/60 backdrop-blur-md border border-white/25 text-[10px] font-bold text-amber-200"
@@ -124,7 +123,7 @@ export function ConcertCard({
                   {formatShortDate(concert.date)}
                 </span>
               )}
-              <StatusPill status={concert.status} />
+              {!isStatusUnknown(concert) && <StatusPill status={concert.status} />}
               {(isStatusUnknown(concert) || isStatusStale(concert.statusVerifiedAt)) && (
                 <StaleStatusBadge unknown={isStatusUnknown(concert)} />
               )}
@@ -179,9 +178,11 @@ export function ConcertCard({
 
           <div className="flex items-center justify-between pt-1.5 border-t border-white/[0.06]">
             <span className="text-[11px] font-semibold text-[#E8DFD6]">
-              {concert.status === 'sold-out'
+                {!isStatusUnknown(concert) && concert.status === 'sold-out'
                 ? 'Complet'
-                : concert.price || 'Voir tarif'}
+                : isStatusUnknown(concert)
+                  ? 'Tarif à vérifier'
+                  : concert.price || 'Voir tarif'}
             </span>
             <a
               href={concert.venueEventUrl}
@@ -221,7 +222,7 @@ export function ConcertCard({
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
         />
         <div className="absolute top-1.5 left-1.5 flex flex-col gap-1">
-          <StatusPill status={concert.status} />
+          {!isStatusUnknown(concert) && <StatusPill status={concert.status} />}
           {(isStatusUnknown(concert) || isStatusStale(concert.statusVerifiedAt)) && (
             <StaleStatusBadge unknown={isStatusUnknown(concert)} />
           )}
@@ -309,7 +310,9 @@ export function ConcertCard({
         {/* Footer row: Price / District + Direct Venue Link */}
         <div className="mt-2 pt-1.5 border-t border-white/[0.05] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 text-[11px]">
-            {concert.price ? (
+            {isStatusUnknown(concert) ? (
+              <span className="text-[#B8A98E]">Tarif à vérifier</span>
+            ) : concert.price ? (
               <span className="font-semibold text-[#F5EFE9] shrink-0">
                 {concert.price}
               </span>
