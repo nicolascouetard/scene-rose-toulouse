@@ -12,9 +12,10 @@ import { useDialogA11y } from '../hooks/useDialogA11y';
 import { formatShortDate } from '../utils/dates';
 
 export interface CalendarSelection {
-  startDate: string; // YYYY-MM-DD
-  endDate: string;   // YYYY-MM-DD (égal à startDate pour un jour unique)
-  label: string;     // ex. "Sam. 12 déc." ou "12–15 déc." ou "Mars 2027"
+  startDate: string; // YYYY-MM-DD (borne min pour une sélection de mois)
+  endDate: string;   // YYYY-MM-DD (borne max pour une sélection de mois)
+  label: string;     // libellé affiché dans le filtre
+  months?: string[]; // YYYY-MM sélectionnés individuellement, sans inclure les mois intermédiaires
 }
 
 interface CalendarPickerSheetProps {
@@ -81,6 +82,15 @@ function formatRangeLabel(startIso: string, endIso: string): string {
   return `${sd} ${MONTHS_SHORT_FR[sm - 1]} – ${ed} ${MONTHS_SHORT_FR[em - 1]}`;
 }
 
+function formatMonthsLabel(months: string[]): string {
+  if (months.length > 3) return `${months.length} mois sélectionnés`;
+  const labels = months.map((ym) => {
+    const [year, month] = ym.split('-').map(Number);
+    return `${MONTHS_SHORT_FR[month - 1]} ${year}`;
+  });
+  return `Mois : ${labels.join(', ')}`;
+}
+
 export function CalendarPickerSheet({
   open,
   concerts,
@@ -96,6 +106,10 @@ export function CalendarPickerSheet({
   const [viewMonth, setViewMonth] = useState(initM - 1); // 0-indexed
   const [draftStart, setDraftStart] = useState<string | null>(selection?.startDate || null);
   const [draftEnd, setDraftEnd] = useState<string | null>(selection?.endDate || null);
+  const [selectionMode, setSelectionMode] = useState<'range' | 'months'>(
+    selection?.months ? 'months' : 'range'
+  );
+  const [draftMonths, setDraftMonths] = useState<string[]>(selection?.months || []);
   const [showMonthJump, setShowMonthJump] = useState(false);
 
   const { scrollRef, sheetStyle, backdropOpacity, handlers } = useSwipeDownToClose({
@@ -113,6 +127,8 @@ export function CalendarPickerSheet({
     setViewMonth(m - 1);
     setDraftStart(selection?.startDate || null);
     setDraftEnd(selection?.endDate || null);
+    setSelectionMode(selection?.months ? 'months' : 'range');
+    setDraftMonths(selection?.months || []);
     setShowMonthJump(false);
 
     const onKey = (e: KeyboardEvent) => {
@@ -158,6 +174,19 @@ export function CalendarPickerSheet({
       });
   }, [countsByDate]);
 
+  const monthsByYear = useMemo(() => {
+    const groups: { year: number; months: (typeof monthsWithConcerts)[number][] }[] = [];
+    for (const month of monthsWithConcerts) {
+      const lastGroup = groups[groups.length - 1];
+      if (!lastGroup || lastGroup.year !== month.year) {
+        groups.push({ year: month.year, months: [month] });
+      } else {
+        lastGroup.months.push(month);
+      }
+    }
+    return groups;
+  }, [monthsWithConcerts]);
+
   // Compte des concerts dans le mois affiché
   const viewedMonthPrefix = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}`;
   const viewedMonthCount = useMemo(() => {
@@ -170,14 +199,22 @@ export function CalendarPickerSheet({
 
   // Compte des concerts dans la sélection en cours
   const draftCount = useMemo(() => {
+    let total = 0;
+    if (selectionMode === 'months') {
+      const selected = new Set(draftMonths);
+      for (const [iso, count] of countsByDate.entries()) {
+        if (selected.has(iso.slice(0, 7))) total += count;
+      }
+      return total;
+    }
+
     if (!draftStart) return concerts.length;
     const end = draftEnd || draftStart;
-    let total = 0;
     for (const [iso, count] of countsByDate.entries()) {
       if (iso >= draftStart && iso <= end) total += count;
     }
     return total;
-  }, [countsByDate, concerts.length, draftStart, draftEnd]);
+  }, [countsByDate, concerts.length, draftStart, draftEnd, selectionMode, draftMonths]);
 
   if (!open) return null;
 
@@ -211,6 +248,48 @@ export function CalendarPickerSheet({
     } else {
       setViewMonth((m) => m + 1);
     }
+  };
+
+  const handleSelectionModeChange = (mode: 'range' | 'months') => {
+    if (mode === selectionMode) return;
+    setShowMonthJump(false);
+
+    if (mode === 'months') {
+      if (!draftStart) {
+        setDraftMonths([]);
+      } else {
+        const end = draftEnd || draftStart;
+        setDraftMonths(
+          monthsWithConcerts
+            .filter((month) => {
+              const first = toIso(month.year, month.monthIndex, 1);
+              const last = toIso(
+                month.year,
+                month.monthIndex,
+                new Date(month.year, month.monthIndex + 1, 0).getDate()
+              );
+              return last >= draftStart && first <= end;
+            })
+            .map((month) => month.ym)
+        );
+      }
+    } else if (draftMonths.length > 0) {
+      const sorted = [...draftMonths].sort();
+      const [startYear, startMonth] = sorted[0].split('-').map(Number);
+      const [endYear, endMonth] = sorted[sorted.length - 1].split('-').map(Number);
+      setDraftStart(toIso(startYear, startMonth - 1, 1));
+      setDraftEnd(toIso(endYear, endMonth - 1, new Date(endYear, endMonth, 0).getDate()));
+      setViewYear(startYear);
+      setViewMonth(startMonth - 1);
+    }
+
+    setSelectionMode(mode);
+  };
+
+  const toggleDraftMonth = (ym: string) => {
+    setDraftMonths((current) =>
+      current.includes(ym) ? current.filter((month) => month !== ym) : [...current, ym].sort()
+    );
   };
 
   const handleDayClick = (iso: string) => {
@@ -248,7 +327,21 @@ export function CalendarPickerSheet({
   };
 
   const handleConfirm = () => {
-    if (!draftStart) {
+    if (selectionMode === 'months') {
+      const months = [...new Set(draftMonths)].sort();
+      if (months.length === 0) {
+        onApply(null);
+      } else {
+        const [startYear, startMonth] = months[0].split('-').map(Number);
+        const [endYear, endMonth] = months[months.length - 1].split('-').map(Number);
+        onApply({
+          startDate: toIso(startYear, startMonth - 1, 1),
+          endDate: toIso(endYear, endMonth - 1, new Date(endYear, endMonth, 0).getDate()),
+          label: formatMonthsLabel(months),
+          months,
+        });
+      }
+    } else if (!draftStart) {
       onApply(null);
     } else {
       const end = draftEnd || draftStart;
@@ -298,10 +391,12 @@ export function CalendarPickerSheet({
             </div>
             <div>
               <h2 className="font-display text-base font-extrabold text-white leading-tight">
-                Choisir une date
+                Filtrer les dates
               </h2>
               <p className="text-[11px] text-[#9E968F]">
-                1 tap = un jour · 2 taps = une plage de dates
+                {selectionMode === 'range'
+                  ? 'Un jour, une plage ou un mois entier'
+                  : 'Choisis plusieurs mois, même non consécutifs'}
               </p>
             </div>
           </div>
@@ -318,8 +413,33 @@ export function CalendarPickerSheet({
 
         {/* Scrollable body */}
         <div ref={scrollRef} className="overflow-y-auto no-scrollbar p-4 space-y-3.5">
+          <div
+            role="group"
+            aria-label="Mode de sélection des dates"
+            className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#1A1721] border border-white/[0.08]"
+          >
+            {([
+              ['range', 'Date ou période'],
+              ['months', 'Mois multiples'],
+            ] as const).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={selectionMode === mode}
+                onClick={() => handleSelectionModeChange(mode)}
+                className={`py-2 px-2 rounded-lg text-xs font-semibold transition-colors ${
+                  selectionMode === mode
+                    ? 'bg-[#C85A6E] text-white shadow-sm'
+                    : 'text-[#B7AFA6] hover:text-white hover:bg-white/[0.06]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
           {/* Month Navigation Bar */}
-          <div className="flex items-center justify-between gap-2">
+          <div hidden={selectionMode === 'months'} className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={goPrevMonth}
@@ -355,7 +475,7 @@ export function CalendarPickerSheet({
 
           {/* Quick Month/Year Jump Drawer (optional 1-tap jump to 2027/2028) */}
           {showMonthJump && monthsWithConcerts.length > 0 && (
-            <div className="p-2.5 rounded-2xl bg-[#1A1721] border border-white/[0.08] grid grid-cols-3 gap-1.5 animate-fade-in">
+            <div hidden={selectionMode === 'months'} className="p-2.5 rounded-2xl bg-[#1A1721] border border-white/[0.08] grid grid-cols-3 gap-1.5 animate-fade-in">
               {monthsWithConcerts.map((m) => {
                 const isCurrent = m.year === viewYear && m.monthIndex === viewMonth;
                 return (
@@ -384,7 +504,7 @@ export function CalendarPickerSheet({
           )}
 
           {/* Weekday Headers */}
-          <div className="grid grid-cols-7 gap-1 text-center">
+          <div hidden={selectionMode === 'months'} className="grid grid-cols-7 gap-1 text-center">
             {WEEKDAYS_FR.map((day) => (
               <div
                 key={day}
@@ -396,7 +516,7 @@ export function CalendarPickerSheet({
           </div>
 
           {/* Calendar Days Grid */}
-          <div className="grid grid-cols-7 gap-1">
+          <div hidden={selectionMode === 'months'} className="grid grid-cols-7 gap-1">
             {cells.map((day, idx) => {
               if (day === null) {
                 return <div key={`empty-${idx}`} className="h-11" />;
@@ -456,7 +576,7 @@ export function CalendarPickerSheet({
           </div>
 
           {/* Quick Whole Month shortcut + Legend */}
-          <div className="pt-1 flex items-center justify-between gap-2">
+          <div hidden={selectionMode === 'months'} className="pt-1 flex items-center justify-between gap-2">
             <span className="text-[10.5px] text-[#8E8680]">
               Chiffre rose = concerts ce jour
             </span>
@@ -470,16 +590,64 @@ export function CalendarPickerSheet({
               </button>
             )}
           </div>
+
+          <div hidden={selectionMode === 'range'} className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] text-[#9E968F]">
+                Les mois sans concert ne sont pas proposés.
+              </p>
+              <span className="shrink-0 text-[10px] font-semibold text-[#F2A9B6]">
+                {draftMonths.length} sélectionné{draftMonths.length > 1 ? 's' : ''}
+              </span>
+            </div>
+
+            {monthsByYear.length > 0 ? (
+              monthsByYear.map(({ year, months }) => (
+                <section key={year} className="space-y-2">
+                  <h3 className="text-xs font-bold text-[#DDD5CC]">{year}</h3>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {months.map((month) => {
+                      const isSelected = draftMonths.includes(month.ym);
+                      return (
+                        <button
+                          key={month.ym}
+                          type="button"
+                          aria-pressed={isSelected}
+                          aria-label={`${MONTHS_FULL_FR[month.monthIndex]} ${year} — ${month.count} concerts`}
+                          onClick={() => toggleDraftMonth(month.ym)}
+                          className={`min-h-11 px-2.5 py-2 rounded-xl border flex items-center justify-between gap-1 text-xs font-semibold transition-colors ${
+                            isSelected
+                              ? 'bg-[#C85A6E] border-[#C85A6E] text-white shadow-sm'
+                              : 'bg-[#1D1A24] border-white/[0.08] text-[#DDD5CC] hover:bg-[#272330]'
+                          }`}
+                        >
+                          <span className="truncate">{MONTHS_FULL_FR[month.monthIndex]}</span>
+                          <span className={`shrink-0 text-[10px] ${isSelected ? 'text-white/90' : 'text-[#8E8680]'}`}>
+                            {month.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))
+            ) : (
+              <p className="py-5 text-center text-xs text-[#8E8680]">
+                Aucun mois avec des concerts disponibles.
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Footer Actions */}
         <div className="p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] border-t border-white/[0.08] bg-[#121017] flex items-center gap-2">
-          {(draftStart || selection) && (
+          {(draftStart || draftMonths.length > 0 || selection) && (
             <button
               type="button"
               onClick={() => {
                 setDraftStart(null);
                 setDraftEnd(null);
+                setDraftMonths([]);
                 onApply(null);
                 onClose();
               }}
@@ -493,11 +661,14 @@ export function CalendarPickerSheet({
           <button
             type="button"
             onClick={handleConfirm}
-            className="flex-1 py-3 px-4 rounded-xl bg-[#C85A6E] hover:bg-[#DA7083] text-white text-xs font-bold shadow-lg shadow-[#C85A6E]/25 active:scale-[0.98] transition-all"
+            disabled={selectionMode === 'months' && draftMonths.length === 0}
+            className="flex-1 py-3 px-4 rounded-xl bg-[#C85A6E] hover:bg-[#DA7083] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-lg shadow-[#C85A6E]/25 active:scale-[0.98] transition-all"
           >
-            {draftStart
-              ? `Voir ${formatRangeLabel(draftStart, effectiveEnd || draftStart)} (${draftCount} concert${draftCount > 1 ? 's' : ''})`
-              : `Afficher toutes les dates (${concerts.length})`}
+            {selectionMode === 'months'
+              ? `Voir ${draftMonths.length} mois (${draftCount} concert${draftCount > 1 ? 's' : ''})`
+              : draftStart
+                ? `Voir ${formatRangeLabel(draftStart, effectiveEnd || draftStart)} (${draftCount} concert${draftCount > 1 ? 's' : ''})`
+                : `Afficher toutes les dates (${concerts.length})`}
           </button>
         </div>
       </div>
