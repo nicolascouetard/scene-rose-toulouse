@@ -420,12 +420,74 @@ async function scrapeLeBikini(todayIso) {
   return { ok: true, status: r.status, events, sourceUrl: url };
 }
 
+/** Lecture POST du Zénith via curl, avec repli sur fetch si curl est absent ou échoue. */
+async function fetchZenithPage(url, body, timeoutMs = 15000) {
+  let curlFailure = '';
+  const statusMarker = '\n__ZENITH_HTTP_STATUS__:';
+
+  try {
+    const { stdout } = await execFileAsync(
+      'curl',
+      [
+        '-sS',
+        '-L',
+        '--compressed',
+        '--max-time',
+        String(Math.ceil(timeoutMs / 1000)),
+        '-A',
+        USER_AGENT,
+        '-H',
+        `Accept: ${FETCH_HEADERS.Accept}`,
+        '-H',
+        `Accept-Language: ${FETCH_HEADERS['Accept-Language']}`,
+        '-H',
+        `Cache-Control: ${FETCH_HEADERS['Cache-Control']}`,
+        '-H',
+        'Content-Type: application/x-www-form-urlencoded',
+        '--data-raw',
+        body,
+        '-w',
+        `${statusMarker}%{http_code}`,
+        url,
+      ],
+      { maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs + 5000 }
+    );
+    const marker = stdout.lastIndexOf(statusMarker);
+    const status = marker >= 0 ? Number(stdout.slice(marker + statusMarker.length).trim()) : 0;
+    const text = marker >= 0 ? stdout.slice(0, marker) : stdout;
+
+    if (status >= 200 && status < 300) return { ok: true, status, text };
+    curlFailure = status ? `HTTP ${status}` : 'statut HTTP absent';
+  } catch (err) {
+    curlFailure = String(err.stderr || '').trim() || `${err.code || 'erreur'}: ${err.message}`;
+  }
+
+  try {
+    const response = await fetchText(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      },
+      timeoutMs
+    );
+    const fallbackNote = `curl (${curlFailure}) · fetch de secours ${response.ok ? 'OK' : `HTTP ${response.status}`}`;
+    return { ...response, diagnostic: fallbackNote };
+  } catch (err) {
+    const causeCode = err.cause?.code;
+    const fetchFailure = `${err.message}${causeCode && !err.message.includes(causeCode) ? ` (${causeCode})` : ''}`;
+    throw new Error(`curl (${curlFailure}) · fetch de secours (${fetchFailure})`, { cause: err });
+  }
+}
+
 /** 2. ZÉNITH TOULOUSE MÉTROPOLE — Tous les concerts (filtrés sur genres musicaux) avec pagination */
 async function scrapeZenith(todayIso) {
   const url = 'https://zenith-toulousemetropole.com/program';
   const musicGenres = ['9', '11', '12', '13', '24', '25', '28', '29'];
   const events = [];
   const seenUrls = new Set();
+  const diagnostics = [];
 
   let offset = 0;
   let okAny = false;
@@ -439,18 +501,30 @@ async function scrapeZenith(todayIso) {
     body.append('filterGenres', JSON.stringify(musicGenres));
     body.append('filterSearch', '');
 
-    const r = await fetchText(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
+    const r = await fetchZenithPage(url, body.toString());
     lastStatus = r.status;
-    if (!r.ok) break;
+    if (r.diagnostic) diagnostics.push(`page ${page + 1}: ${r.diagnostic}`);
+    if (!r.ok) {
+      return {
+        ok: false,
+        status: lastStatus,
+        events: [],
+        sourceUrl: url,
+        error: r.diagnostic || `HTTP ${r.status}`,
+        diagnostic: r.diagnostic,
+      };
+    }
     okAny = true;
 
     const $ = loadHtmlSpaced(r.text);
     const cards = $('.card-show');
-    if (cards.length === 0) break;
+    if (cards.length === 0) {
+      if (page === 0) {
+        const diagnostic = `Réponse HTTP ${r.status} sans fiches .card-show`;
+        return { ok: false, status: r.status, events: [], sourceUrl: url, error: diagnostic, diagnostic };
+      }
+      break;
+    }
 
     let addedOnPage = 0;
     cards.each((_, el) => {
@@ -514,7 +588,13 @@ async function scrapeZenith(todayIso) {
     if (addedOnPage === 0 || cards.length < 12) break;
   }
 
-  return { ok: okAny, status: lastStatus, events, sourceUrl: url };
+  return {
+    ok: okAny,
+    status: lastStatus,
+    events,
+    sourceUrl: url,
+    diagnostic: diagnostics.length ? diagnostics.join(' · ') : undefined,
+  };
 }
 
 /** 3. LE METRONUM — API officielle The Events Calendar (100% de l'agenda publié) */
