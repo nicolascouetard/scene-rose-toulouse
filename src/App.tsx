@@ -741,6 +741,9 @@ export function App() {
     if (calendarSelection) {
       return nonDateFilteredConcerts.filter((c) => {
         const d = getEffectiveDate(c);
+        if (calendarSelection.months) {
+          return calendarSelection.months.includes(d.slice(0, 7));
+        }
         return d >= calendarSelection.startDate && d <= calendarSelection.endDate;
       });
     }
